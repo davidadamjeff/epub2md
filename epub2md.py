@@ -15,10 +15,12 @@ Kräver lxml. Se README.md.
 from __future__ import annotations
 
 import argparse
+import os
 import posixpath
 import re
 import sys
 import zipfile
+from urllib.parse import quote
 from dataclasses import dataclass, field
 
 from lxml import etree, html
@@ -67,9 +69,13 @@ def squeeze(text: str) -> str:
 class Options:
     page_markers: bool = True
     front_matter: bool = True
-    images: str = "alt"          # alt | none
+    images: str = "alt"          # alt | none | extract
+    image_dir: str | None = None      # dit filerna skrivs vid images="extract"
+    image_href: str = ""              # sökvägsprefix som skrivs in i Markdown
     math: bool = True
     table_pad_limit: int = 200   # bredare tabeller paddas inte
+    # Sätts per dokument av convert(): src -> relativ länk, eller None.
+    resolve_image: object = None
 
 
 def math_latex(el) -> str:
@@ -89,6 +95,10 @@ def image_md(el, opts: Options) -> str:
     if opts.images == "none":
         return ""
     alt = squeeze(el.get("alt") or "")
+    if opts.images == "extract" and callable(opts.resolve_image):
+        href = opts.resolve_image(el.get("src") or "")
+        if href:
+            return f"![{alt}]({href})"
     return f"[BILD: {alt}]" if alt else ""
 
 
@@ -238,6 +248,12 @@ def block(el, opts: Options, depth: int = 0) -> str:
         return f"```\n{body}\n```" if body.strip() else ""
     if tag == "hr":
         return "---"
+    if tag == "img":
+        # Block-nivå: inline() går bara igenom barn, så elementet självt måste tas här.
+        return image_md(el, opts)
+    if tag == "math":
+        latex = math_latex(el) if opts.math else ""
+        return f"[MATH: {latex}]" if latex else ""
     if tag == "blockquote":
         inner = "\n\n".join(x for x in (block(c, opts, depth) for c in el) if x.strip())
         if not inner:
@@ -312,6 +328,51 @@ def nav_page_list(zf: zipfile.ZipFile, names: list[str]) -> list[str]:
 
 
 # --------------------------------------------------------------------------- #
+# Bilder
+# --------------------------------------------------------------------------- #
+
+class ImageExtractor:
+    """Skriver ut refererade bilder till en katalog och ger tillbaka relativa länkar."""
+
+    def __init__(self, zf: zipfile.ZipFile, out_dir: str, href_prefix: str):
+        self.zf = zf
+        self.out_dir = out_dir
+        self.href_prefix = href_prefix
+        self.written: dict[str, str] = {}   # zip-namn -> filnamn på disk
+        self.taken: set[str] = set()
+        self.doc_dir = ""
+
+    def _unique(self, name: str) -> str:
+        safe = re.sub(r"[^A-Za-z0-9._-]", "-", posixpath.basename(name)) or "bild"
+        stem, dot, ext = safe.rpartition(".")
+        if not dot:
+            stem, ext = safe, "img"
+        candidate = f"{stem}.{ext}"
+        n = 2
+        while candidate.lower() in self.taken:
+            candidate = f"{stem}-{n}.{ext}"
+            n += 1
+        self.taken.add(candidate.lower())
+        return candidate
+
+    def __call__(self, src: str) -> str | None:
+        if not src or src.startswith(("http:", "https:", "data:")):
+            return None
+        target = posixpath.normpath(posixpath.join(self.doc_dir, src.split("#")[0]))
+        if target not in self.zf.namelist():
+            return None
+        if target not in self.written:
+            filename = self._unique(target)
+            os.makedirs(self.out_dir, exist_ok=True)
+            with open(os.path.join(self.out_dir, filename), "wb") as fh:
+                fh.write(self.zf.read(target))
+            self.written[target] = filename
+        href = posixpath.join(self.href_prefix, self.written[target]) if self.href_prefix \
+            else self.written[target]
+        return quote(href)
+
+
+# --------------------------------------------------------------------------- #
 # EPUB
 # --------------------------------------------------------------------------- #
 
@@ -323,6 +384,8 @@ class Result:
     nav_pages: list[str] = field(default_factory=list)
     tables: int = 0
     documents: int = 0
+    images: int = 0
+    image_dir: str | None = None
 
     @property
     def pages_match_nav(self) -> bool | None:
@@ -361,6 +424,11 @@ def convert(epub_path: str, opts: Options | None = None) -> Result:
     language = opf.findtext(".//dc:language", namespaces=NS) or ""
 
     result = Result(text="", title=title)
+    extractor = None
+    if opts.images == "extract" and opts.image_dir:
+        extractor = ImageExtractor(zf, opts.image_dir, opts.image_href)
+        opts.resolve_image = extractor
+        result.image_dir = opts.image_dir
     chunks = []
     for href in spine:
         name = posixpath.normpath(posixpath.join(base, href)) if base else href
@@ -374,6 +442,8 @@ def convert(epub_path: str, opts: Options | None = None) -> Result:
         if body is None:
             body = root
         result.documents += 1
+        if extractor is not None:
+            extractor.doc_dir = posixpath.dirname(name)
         result.tables += sum(1 for e in body.iter() if localname(e.tag) == "table")
         if opts.page_markers:
             result.pages += mark_pagebreaks(body)
@@ -384,6 +454,8 @@ def convert(epub_path: str, opts: Options | None = None) -> Result:
 
     if opts.page_markers:
         result.nav_pages = nav_page_list(zf, names)
+    if extractor is not None:
+        result.images = len(extractor.written)
     zf.close()
 
     head = []
@@ -424,6 +496,9 @@ def main(argv=None) -> int:
     p.add_argument("--no-pages", action="store_true", help="hoppa över [s. N]-markörer")
     p.add_argument("--no-front-matter", action="store_true", help="hoppa över YAML-huvudet")
     p.add_argument("--no-images", action="store_true", help="ta inte med [BILD: ...]")
+    p.add_argument("--extract-images", nargs="?", const="", metavar="KATALOG",
+                   help="spara bilderna och länka till dem i Markdown "
+                        "(utan argument: <utfilens namn>-bilder/ bredvid utfilen)")
     p.add_argument("--no-math", action="store_true", help="ta inte med [MATH: ...]")
     p.add_argument("--strict", action="store_true",
                    help="avsluta med felkod om sidmarkörerna inte matchar EPUB:ens page-list")
@@ -433,17 +508,34 @@ def main(argv=None) -> int:
     if args.output and len(args.epub) > 1:
         p.error("-o kan bara användas med en indatafil")
 
-    opts = Options(
-        page_markers=not args.no_pages,
-        front_matter=not args.no_front_matter,
-        images="none" if args.no_images else "alt",
-        math=not args.no_math,
-    )
+    if args.no_images and args.extract_images is not None:
+        p.error("--no-images och --extract-images går inte ihop")
 
     status = 0
     for path in args.epub:
-        result = convert(path, opts)
         out = args.output or re.sub(r"\.epub$", "", path, flags=re.I) + ".md"
+
+        opts = Options(
+            page_markers=not args.no_pages,
+            front_matter=not args.no_front_matter,
+            images="none" if args.no_images else "alt",
+            math=not args.no_math,
+        )
+        if args.extract_images is not None:
+            if out == "-" and not args.extract_images:
+                p.error("--extract-images kräver en katalog när utdata går till stdout")
+            out_dir = os.path.dirname(os.path.abspath(out)) if out != "-" else os.getcwd()
+            if args.extract_images:
+                opts.image_dir = os.path.abspath(args.extract_images)
+                opts.image_href = os.path.relpath(opts.image_dir, out_dir).replace(os.sep, "/")
+            else:
+                name = os.path.basename(out)
+                name = name[:-3] if name.endswith(".md") else name
+                opts.image_dir = os.path.join(out_dir, f"{name}-bilder")
+                opts.image_href = f"{name}-bilder"
+            opts.images = "extract"
+
+        result = convert(path, opts)
         if out == "-":
             sys.stdout.write(result.text)
         else:
@@ -452,8 +544,9 @@ def main(argv=None) -> int:
 
         match = result.pages_match_nav
         note = {True: "matchar page-list", False: "MATCHAR INTE page-list", None: "ingen page-list"}[match]
+        extra = f", {result.images} bilder -> {result.image_dir}" if result.image_dir else ""
         print(f"{out}: {len(result.text)} tecken, {result.documents} dokument, "
-              f"{result.tables} tabeller, {len(result.pages)} sidmarkörer ({note})",
+              f"{result.tables} tabeller, {len(result.pages)} sidmarkörer ({note}){extra}",
               file=sys.stderr)
         if match is False:
             missing = sorted(set(result.nav_pages) - set(result.pages), key=str)

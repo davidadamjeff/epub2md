@@ -48,7 +48,9 @@ CHAPTER = """<?xml version="1.0" encoding="utf-8"?>
     <tr><td rowspan="2">Spänner</td><td>b</td><td>c</td></tr>
     <tr><td colspan="2">bred</td></tr>
   </table>
-  <p>Slut <img src="x.jpg" alt="En bild"/>.</p>
+  <p>Slut <img src="images/x.jpg" alt="En bild"/>.</p>
+  <p>Igen <img src="images/x.jpg" alt="Samma fil"/> och <img src="saknas.jpg" alt="Trasig"/>.</p>
+  <figure><img src="images/x.jpg" alt="Figur på blocknivå"/><figcaption>Bildtext</figcaption></figure>
   <pre>  bevarat   mellanrum</pre>
 </body></html>"""
 
@@ -67,6 +69,7 @@ def build_epub(path):
         z.writestr("EPUB/package.opf", OPF)
         z.writestr("EPUB/c1.xhtml", CHAPTER)
         z.writestr("EPUB/nav.xhtml", NAV)
+        z.writestr("EPUB/images/x.jpg", b"\xff\xd8\xff\xe0 jpeg-data")
 
 
 def check(label, cond):
@@ -102,6 +105,8 @@ def main():
         check("tabellrader lika breda",
               len({l.count("|") for l in lines if l.startswith("|") and "---" not in l}) == 1),
         check("bild-alt", "[BILD: En bild]" in t),
+        check("bild på blocknivå (inte bara inuti <p>)", "[BILD: Figur på blocknivå]" in t),
+        check("bildtext följer med", "Bildtext" in t),
         check("pre bevarat", "  bevarat   mellanrum" in t),
         check("dubblett i spine räknas en gång", r.documents == 1),
         check("tabeller räknade", r.tables == 1),
@@ -112,6 +117,20 @@ def main():
         check("--no-pages", "[s. 7]" not in r2.text),
         check("--no-front-matter", not r2.text.startswith("---")),
         check("--no-images", "[BILD:" not in r2.text),
+    ]
+
+    img_dir = os.path.join(tmp, "ut-bilder")
+    r3 = convert(epub, Options(images="extract", image_dir=img_dir, image_href="ut-bilder"))
+    on_disk = sorted(os.listdir(img_dir)) if os.path.isdir(img_dir) else []
+    passed += [
+        check("bild sparad på disk", on_disk == ["x.jpg"]),
+        check("bildens innehåll oförändrat",
+              open(os.path.join(img_dir, "x.jpg"), "rb").read() == b"\xff\xd8\xff\xe0 jpeg-data"),
+        check("markdown-länk med alt", "![En bild](ut-bilder/x.jpg)" in r3.text),
+        check("samma fil skrivs en gång, länkas flera",
+              r3.images == 1 and r3.text.count("ut-bilder/x.jpg") == 3),
+        check("saknad bild faller tillbaka på alt-text", "[BILD: Trasig]" in r3.text),
+        check("bildkatalog rapporterad", r3.image_dir == img_dir),
     ]
 
     print(f"\n{sum(passed)}/{len(passed)} godkända")

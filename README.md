@@ -3,9 +3,10 @@
 EPUB → Markdown för att mata en LLM med en bok utan att tappa struktur — och utan att sidhänvisningar blir fel.
 
 ```bash
-python3 epub2md.py bok.epub            # skriver bok.md
-python3 epub2md.py bok.epub -o -       # till stdout
-python3 epub2md.py *.epub              # batch
+python3 epub2md.py bok.epub                       # skriver bok.md
+python3 epub2md.py bok.epub --extract-images      # + bok-bilder/ med bokens bilder
+python3 epub2md.py bok.epub -o -                  # till stdout
+python3 epub2md.py *.epub                         # batch
 ```
 
 Enda beroendet är `lxml` (`pip install -r requirements.txt`).
@@ -37,6 +38,11 @@ lösryckta celler där kolumnkopplingen är borta.
 - Nästlade listor med indrag.
 - `alt`-texter som `[BILD: ...]` — i tillgänglighetsutgåvor är de ofta riktiga
   bildbeskrivningar, inte "image1.jpg".
+- `--extract-images` packar upp bilderna till en katalog bredvid utfilen och byter
+  `[BILD: ...]` mot vanlig Markdown-bildlänk, `![alt](katalog/fil.jpg)`. Varje fil skrivs
+  en gång även om den används flera gånger, namnkrockar får suffix, och en bild som inte
+  finns i EPUB:en faller tillbaka på `[BILD: alt]`. Ange egen katalog med
+  `--extract-images bilder` — utan argument blir det `<utfilens namn>-bilder/`.
 - MathML med LaTeX-annotation → `[MATH: ...]`.
 - Dubbletter i spine hoppas över.
 
@@ -48,6 +54,7 @@ lösryckta celler där kolumnkopplingen är borta.
 | `--no-pages` | hoppa över `[s. N]` |
 | `--no-front-matter` | hoppa över YAML-huvudet |
 | `--no-images` | ta inte med `[BILD: ...]` |
+| `--extract-images [KAT]` | spara bilderna och länka till dem i stället |
 | `--no-math` | ta inte med `[MATH: ...]` |
 | `--strict` | felkod om sidmarkörerna inte matchar EPUB:ens `page-list` |
 
