@@ -323,8 +323,18 @@ def nav_page_list(zf: zipfile.ZipFile, names: list[str]) -> list[str]:
             idx = max(text.find("page-list"), text.find("pageList"))
             if idx < 0:
                 continue
-            return re.findall(r"<(?:a|text)[^>]*>\s*(\d+)\s*<", text[idx:])
+            labels = re.findall(r"<(?:a|text)[^>]*>\s*([^<]+?)\s*<", text[idx:])
+            return [l for l in labels if is_page_label(l)]
     return []
+
+
+_ROMAN = re.compile(r"^[ivxlcdm]+$", re.I)
+
+def is_page_label(s: str) -> bool:
+    """En sidnummer-etikett: arabisk eller romersk. Namngivna poster (References,
+    Index …) och tomma räknas inte."""
+    s = s.strip()
+    return bool(s) and (s.isdigit() or bool(_ROMAN.match(s)))
 
 
 # --------------------------------------------------------------------------- #
@@ -391,7 +401,10 @@ class Result:
     def pages_match_nav(self) -> bool | None:
         if not self.nav_pages:
             return None
-        return self.pages == self.nav_pages
+        # Jämför bara äkta sidnummer (arabiska/romerska); nav kan sakna namngivna
+        # poster och body kan ha extra icke-numeriska markörer.
+        mine = [p for p in self.pages if is_page_label(p)]
+        return mine == self.nav_pages
 
 
 def read_opf(zf: zipfile.ZipFile):
