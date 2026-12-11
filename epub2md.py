@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""epub2md - EPUB till Markdown som en LLM kan läsa utan att tappa struktur.
+"""epub2md - EPUB to Markdown that an LLM can read without losing structure.
 
-Tre saker som skiljer den från vanlig taggstrippning:
+Three things set it apart from plain tag stripping:
 
-  * Sidbrytningar ur EPUB:en blir ``[s. N]`` i löptexten, så sidhänvisningar
-    pekar på den tryckta utgåvans sidor och inte på något omsatt format.
-  * Tabeller blir GFM-tabeller med colspan/rowspan expanderade till ett
-    rektangulärt rutnät.
-  * Fetstil, kursiv och kod bevaras som Markdown.
+  * Page breaks in the EPUB become ``[p. N]`` in the running text, so page
+    references point to the printed edition's pages, not to a reflowed format.
+  * Tables become GFM tables with colspan/rowspan expanded to a rectangular
+    grid.
+  * Bold, italic and code are kept as Markdown.
 
-Kräver lxml. Se README.md.
+Requires lxml. See README.md.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 
 from lxml import etree, html
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 OPF_NS = "http://www.idpf.org/2007/opf"
 DC_NS = "http://purl.org/dc/elements/1.1/"
@@ -42,7 +42,7 @@ HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 PRE_TAGS = {"pre"}
 BLOCK_CONTAINERS = {"div", "section", "article", "aside", "figure", "nav", "header", "footer",
                     "main", "details", "blockquote"}
-# Block som bryts ut ur en <li> i stället för att klistras in i punktens text.
+# Blocks pulled out of an <li> instead of being glued into the item text.
 NESTED_IN_LIST = {"ul", "ol", "table", "figure", "blockquote", "pre"}
 
 
@@ -54,7 +54,7 @@ def localname(tag) -> str:
 
 
 def squeeze(text: str) -> str:
-    """Kollapsa blanksteg men behåll radbrytningar från <br>."""
+    """Collapse whitespace but keep line breaks from <br>."""
     text = text.replace("\xa0", " ")
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
     text = re.sub(r" *\n *", "\n", text)
@@ -70,16 +70,18 @@ class Options:
     page_markers: bool = True
     front_matter: bool = True
     images: str = "alt"          # alt | none | extract
-    image_dir: str | None = None      # dit filerna skrivs vid images="extract"
-    image_href: str = ""              # sökvägsprefix som skrivs in i Markdown
+    image_dir: str | None = None      # where files are written when images="extract"
+    image_href: str = ""              # path prefix written into the Markdown
+    page_label: str = "p."            # [p. N]; use "s." for Swedish, "S." for German, etc.
+    image_label: str = "IMAGE"        # [IMAGE: alt text]
     math: bool = True
-    table_pad_limit: int = 200   # bredare tabeller paddas inte
-    # Sätts per dokument av convert(): src -> relativ länk, eller None.
+    table_pad_limit: int = 200   # wider tables are not padded
+    # Set per document by convert(): src -> relative link, or None.
     resolve_image: object = None
 
 
 def math_latex(el) -> str:
-    """Plocka LaTeX ur MathML-annotation om den finns, annars läs av texten."""
+    """Take LaTeX from the MathML annotation if present, otherwise read the text."""
     for ann in el.iter():
         if localname(ann.tag) != "annotation":
             continue
@@ -99,7 +101,7 @@ def image_md(el, opts: Options) -> str:
         href = opts.resolve_image(el.get("src") or "")
         if href:
             return f"![{alt}]({href})"
-    return f"[BILD: {alt}]" if alt else ""
+    return f"[{opts.image_label}: {alt}]" if alt else ""
 
 
 def inline(el, opts: Options) -> str:
@@ -139,7 +141,7 @@ def inline(el, opts: Options) -> str:
 # --------------------------------------------------------------------------- #
 
 def cell_text(el, opts: Options) -> str:
-    """Blockelement i en cell separeras med ' · ' i stället för att klistras ihop."""
+    """Block elements in a cell are separated by ' · ' instead of glued together."""
     pieces = []
     for node in el.iter():
         if node is el:
@@ -153,7 +155,7 @@ def cell_text(el, opts: Options) -> str:
 
 
 def table_grid(table, opts: Options):
-    """Expandera colspan/rowspan till ett rektangulärt rutnät."""
+    """Expand colspan/rowspan into a rectangular grid."""
     rows = [r for r in table.iter() if localname(r.tag) == "tr"]
     grid, pending = [], {}
     for r_i, tr in enumerate(rows):
@@ -195,7 +197,7 @@ def render_table(table, opts: Options) -> str:
 
     widths = [max(len(r[i]) for r in grid) for i in range(width)]
     if sum(widths) + 3 * width > opts.table_pad_limit:
-        widths = [0] * width   # annars blir raderna tusentals tecken långa
+        widths = [0] * width   # otherwise rows become thousands of characters long
 
     def row(cells_):
         return "| " + " | ".join(c.ljust(widths[i]) for i, c in enumerate(cells_)) + " |"
@@ -249,7 +251,7 @@ def block(el, opts: Options, depth: int = 0) -> str:
     if tag == "hr":
         return "---"
     if tag == "img":
-        # Block-nivå: inline() går bara igenom barn, så elementet självt måste tas här.
+        # Block level: inline() only walks children, so the element itself is handled here.
         return image_md(el, opts)
     if tag == "math":
         latex = math_latex(el) if opts.math else ""
@@ -260,7 +262,7 @@ def block(el, opts: Options, depth: int = 0) -> str:
             inner = squeeze(inline(el, opts))
         return "\n".join("> " + line for line in inner.splitlines()) if inner else ""
     if tag in BLOCK_CONTAINERS:
-        # Container: rendera barnen var för sig, men ta hand om lös text runt dem.
+        # Container: render children one by one, but keep loose text around them.
         parts = []
         if el.text and el.text.strip():
             parts.append(squeeze(el.text))
@@ -278,8 +280,8 @@ def block(el, opts: Options, depth: int = 0) -> str:
 # Sidbrytningar
 # --------------------------------------------------------------------------- #
 
-def mark_pagebreaks(body) -> list[str]:
-    """Byt sidbrytningselement mot '[s. N]' och returnera numren i dokumentordning."""
+def mark_pagebreaks(body, label: str = "p.") -> list[str]:
+    """Replace page-break elements with '[p. N]' and return the numbers in document order."""
     found = []
     seen = set()
     candidates = body.xpath(
@@ -297,7 +299,7 @@ def mark_pagebreaks(body) -> list[str]:
         if not num:
             continue
         el.tag = "span"
-        el.text = f" [s. {num}] "
+        el.text = f" [{label} {num}] "
         for child in list(el):
             el.remove(child)
         found.append(num)
@@ -305,7 +307,7 @@ def mark_pagebreaks(body) -> list[str]:
 
 
 def nav_page_list(zf: zipfile.ZipFile, names: list[str]) -> list[str]:
-    """Sidnumren enligt EPUB:ens egen page-list (nav.xhtml eller NCX), om den finns."""
+    """Page numbers from the EPUB's own page-list (nav.xhtml or NCX), if present."""
     for name in names:
         low = name.lower()
         if not low.endswith((".xhtml", ".html", ".ncx")):
@@ -331,8 +333,8 @@ def nav_page_list(zf: zipfile.ZipFile, names: list[str]) -> list[str]:
 _ROMAN = re.compile(r"^[ivxlcdm]+$", re.I)
 
 def is_page_label(s: str) -> bool:
-    """En sidnummer-etikett: arabisk eller romersk. Namngivna poster (References,
-    Index …) och tomma räknas inte."""
+    """A page-number label: Arabic or Roman. Named entries (References,
+    Index …) and empty ones don't count."""
     s = s.strip()
     return bool(s) and (s.isdigit() or bool(_ROMAN.match(s)))
 
@@ -342,18 +344,18 @@ def is_page_label(s: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 class ImageExtractor:
-    """Skriver ut refererade bilder till en katalog och ger tillbaka relativa länkar."""
+    """Writes referenced images to a directory and returns relative links."""
 
     def __init__(self, zf: zipfile.ZipFile, out_dir: str, href_prefix: str):
         self.zf = zf
         self.out_dir = out_dir
         self.href_prefix = href_prefix
-        self.written: dict[str, str] = {}   # zip-namn -> filnamn på disk
+        self.written: dict[str, str] = {}   # zip name -> file name on disk
         self.taken: set[str] = set()
         self.doc_dir = ""
 
     def _unique(self, name: str) -> str:
-        safe = re.sub(r"[^A-Za-z0-9._-]", "-", posixpath.basename(name)) or "bild"
+        safe = re.sub(r"[^A-Za-z0-9._-]", "-", posixpath.basename(name)) or "image"
         stem, dot, ext = safe.rpartition(".")
         if not dot:
             stem, ext = safe, "img"
@@ -401,8 +403,8 @@ class Result:
     def pages_match_nav(self) -> bool | None:
         if not self.nav_pages:
             return None
-        # Jämför bara äkta sidnummer (arabiska/romerska); nav kan sakna namngivna
-        # poster och body kan ha extra icke-numeriska markörer.
+        # Compare only real page numbers (Arabic/Roman); nav may lack named
+        # entries and the body may have extra non-numeric markers.
         mine = [p for p in self.pages if is_page_label(p)]
         return mine == self.nav_pages
 
@@ -459,7 +461,7 @@ def convert(epub_path: str, opts: Options | None = None) -> Result:
             extractor.doc_dir = posixpath.dirname(name)
         result.tables += sum(1 for e in body.iter() if localname(e.tag) == "table")
         if opts.page_markers:
-            result.pages += mark_pagebreaks(body)
+            result.pages += mark_pagebreaks(body, opts.page_label)
         rendered = [block(c, opts) for c in body]
         text = "\n\n".join(x for x in rendered if x.strip())
         if text.strip():
@@ -484,7 +486,7 @@ def convert(epub_path: str, opts: Options | None = None) -> Result:
             meta.append(f"source: {source}")
         if result.pages:
             meta.append(f"print_pages: {len(result.pages)}")
-            meta.append('page_markers: "[s. N] marks the start of page N in the printed '
+            meta.append(f'page_markers: "[{opts.page_label} N] marks the start of page N in the printed '
                         'edition; cite those numbers, not positions in this file"')
         meta.append("---")
         head.append("\n".join(meta))
@@ -503,26 +505,30 @@ def convert(epub_path: str, opts: Options | None = None) -> Result:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="epub2md",
-        description="EPUB -> Markdown med sidmarkörer, tabeller och inline-formatering.")
-    p.add_argument("epub", nargs="+", help="en eller flera .epub-filer")
-    p.add_argument("-o", "--output", help="utfil (endast med en indatafil; '-' = stdout)")
-    p.add_argument("--no-pages", action="store_true", help="hoppa över [s. N]-markörer")
-    p.add_argument("--no-front-matter", action="store_true", help="hoppa över YAML-huvudet")
-    p.add_argument("--no-images", action="store_true", help="ta inte med [BILD: ...]")
-    p.add_argument("--extract-images", nargs="?", const="", metavar="KATALOG",
-                   help="spara bilderna och länka till dem i Markdown "
-                        "(utan argument: <utfilens namn>-bilder/ bredvid utfilen)")
-    p.add_argument("--no-math", action="store_true", help="ta inte med [MATH: ...]")
+        description="EPUB -> Markdown with print page markers, tables and inline formatting.")
+    p.add_argument("epub", nargs="+", help="one or more .epub files")
+    p.add_argument("-o", "--output", help="output file (only with one input file; '-' = stdout)")
+    p.add_argument("--no-pages", action="store_true", help="skip [p. N] page markers")
+    p.add_argument("--page-label", default="p.", metavar="TEXT",
+                   help="label in page markers (default 'p.'; e.g. 's.' gives [s. N])")
+    p.add_argument("--no-front-matter", action="store_true", help="skip the YAML front matter")
+    p.add_argument("--no-images", action="store_true", help="leave out [IMAGE: ...]")
+    p.add_argument("--image-label", default="IMAGE", metavar="TEXT",
+                   help="label for image alt text (default 'IMAGE')")
+    p.add_argument("--extract-images", nargs="?", const="", metavar="DIR",
+                   help="save the images and link to them from the Markdown "
+                        "(no argument: <output name>-images/ next to the output file)")
+    p.add_argument("--no-math", action="store_true", help="leave out [MATH: ...]")
     p.add_argument("--strict", action="store_true",
-                   help="avsluta med felkod om sidmarkörerna inte matchar EPUB:ens page-list")
+                   help="exit with an error code if the page markers don't match the EPUB's page-list")
     p.add_argument("--version", action="version", version=f"epub2md {__version__}")
     args = p.parse_args(argv)
 
     if args.output and len(args.epub) > 1:
-        p.error("-o kan bara användas med en indatafil")
+        p.error("-o can only be used with one input file")
 
     if args.no_images and args.extract_images is not None:
-        p.error("--no-images och --extract-images går inte ihop")
+        p.error("--no-images and --extract-images can't be combined")
 
     status = 0
     for path in args.epub:
@@ -533,10 +539,12 @@ def main(argv=None) -> int:
             front_matter=not args.no_front_matter,
             images="none" if args.no_images else "alt",
             math=not args.no_math,
+            page_label=args.page_label,
+            image_label=args.image_label,
         )
         if args.extract_images is not None:
             if out == "-" and not args.extract_images:
-                p.error("--extract-images kräver en katalog när utdata går till stdout")
+                p.error("--extract-images needs a directory when output goes to stdout")
             out_dir = os.path.dirname(os.path.abspath(out)) if out != "-" else os.getcwd()
             if args.extract_images:
                 opts.image_dir = os.path.abspath(args.extract_images)
@@ -544,8 +552,8 @@ def main(argv=None) -> int:
             else:
                 name = os.path.basename(out)
                 name = name[:-3] if name.endswith(".md") else name
-                opts.image_dir = os.path.join(out_dir, f"{name}-bilder")
-                opts.image_href = f"{name}-bilder"
+                opts.image_dir = os.path.join(out_dir, f"{name}-images")
+                opts.image_href = f"{name}-images"
             opts.images = "extract"
 
         result = convert(path, opts)
@@ -556,15 +564,15 @@ def main(argv=None) -> int:
                 fh.write(result.text)
 
         match = result.pages_match_nav
-        note = {True: "matchar page-list", False: "MATCHAR INTE page-list", None: "ingen page-list"}[match]
-        extra = f", {result.images} bilder -> {result.image_dir}" if result.image_dir else ""
-        print(f"{out}: {len(result.text)} tecken, {result.documents} dokument, "
-              f"{result.tables} tabeller, {len(result.pages)} sidmarkörer ({note}){extra}",
+        note = {True: "matches page-list", False: "DOES NOT MATCH page-list", None: "no page-list"}[match]
+        extra = f", {result.images} images -> {result.image_dir}" if result.image_dir else ""
+        print(f"{out}: {len(result.text)} chars, {result.documents} documents, "
+              f"{result.tables} tables, {len(result.pages)} page markers ({note}){extra}",
               file=sys.stderr)
         if match is False:
             missing = sorted(set(result.nav_pages) - set(result.pages), key=str)
             if missing:
-                print(f"  saknade sidor: {', '.join(missing[:20])}"
+                print(f"  missing pages: {', '.join(missing[:20])}"
                       f"{' ...' if len(missing) > 20 else ''}", file=sys.stderr)
             if args.strict:
                 status = 1

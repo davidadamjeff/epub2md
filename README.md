@@ -1,86 +1,82 @@
 # epub2md
 
-EPUB → Markdown för att mata en LLM med en bok utan att tappa struktur — och utan att sidhänvisningar blir fel.
+Convert an EPUB to Markdown that an LLM can read **without losing the book's structure or its page numbers**.
 
 ```bash
-python3 epub2md.py bok.epub                       # skriver bok.md
-python3 epub2md.py bok.epub --extract-images      # + bok-bilder/ med bokens bilder
-python3 epub2md.py bok.epub -o -                  # till stdout
+pip install -r requirements.txt                   # only dependency: lxml
+
+python3 epub2md.py book.epub                      # writes book.md
+python3 epub2md.py book.epub --extract-images     # + book-images/ with the book's images
+python3 epub2md.py book.epub -o -                 # to stdout
 python3 epub2md.py *.epub                         # batch
 ```
 
-Enda beroendet är `lxml` (`pip install -r requirements.txt`).
+## Why not just strip the tags?
 
-## Varför inte bara strippa taggarna
+**Page numbers follow the printed edition.** Well-made EPUBs, especially accessibility and audiobook editions, carry the paper book's pagination as `<div epub:type="pagebreak" aria-label="187"/>` at exactly the right spot in the text, sometimes mid-paragraph. epub2md turns these into `[p. 187]` markers. A model quoting from the file can then cite pages that match the printed book. Converting to PDF instead gives you a new page layout, and every page reference is wrong.
 
-**Sidnumren följer den tryckta utgåvan.** Väl gjorda EPUB:er — särskilt talboks- och
-tillgänglighetsutgåvor, t.ex. MTM:s — bär pappersbokens paginering som
-`<div epub:type="pagebreak" aria-label="187"/>` på exakt rätt ställe i löptexten,
-ibland mitt i ett stycke. De blir `[s. 187]` i utdata. En modell som citerar ur filen
-kan då hänvisa till sidor som stämmer med tryckta boken. Konverterar man i stället till
-PDF får man ett nytt sidformat och varje sidhänvisning blir fel.
+The output is checked against the EPUB's own `page-list`: the sequence must match exactly, or the run tells you (`--strict` makes it an error).
 
-Utdata verifieras mot EPUB:ens egen `page-list`: sekvensen måste bli teckenidentisk,
-annars säger körningen till (`--strict` ger felkod).
+**Tables stay tables.** `colspan`/`rowspan` are expanded into a rectangular grid and written as GFM tables. Plain tag stripping flattens a table into a stream of loose cells with the column relationships gone.
 
-**Tabeller blir tabeller.** `colspan`/`rowspan` expanderas till ett rektangulärt rutnät
-och skrivs som GFM-tabell. Vanlig taggstrippning plattar en tabell till en följd av
-lösryckta celler där kolumnkopplingen är borta.
+**Inline formatting is kept.** `<strong>`/`<b>` → `**`, `<em>`/`<i>` → `*`, `<code>` → backticks, `<br>` → line break, `<pre>` → code block.
 
-**Inline-formatering bevaras.** `<strong>`/`<b>` → `**`, `<em>`/`<i>` → `*`,
-`<code>` → backticks, `<br>` → radbrytning, `<pre>` → kodblock.
+## What else comes along
 
-## Vad som mer följer med
+- YAML front matter with title, author, language, identifier and page count, plus a line telling the model what `[p. N]` means.
+- Heading levels (`<h1>`–`<h6>` → `#`–`######`), so the file can be navigated and chunked.
+- Nested lists with indentation.
+- Alt text as `[IMAGE: ...]`. In accessibility editions these are often real image descriptions, not "image1.jpg".
+- `--extract-images` unpacks the images into a folder next to the output file and replaces `[IMAGE: ...]` with a normal Markdown image link, `![alt](folder/file.jpg)`. Each file is written once even if used several times, name clashes get a suffix, and an image missing from the EPUB falls back to `[IMAGE: alt]`. Give your own folder with `--extract-images images`; without an argument it is `<output name>-images/`.
+- MathML with a LaTeX annotation → `[MATH: ...]`.
+- Duplicate spine entries are skipped.
 
-- YAML-front matter med titel, författare, ISBN och sidantal, plus en rad som talar om
-  för modellen vad `[s. N]` betyder.
-- Rubriknivåer (`<h1>`–`<h6>`) → `#`–`######`, så filen går att navigera och chunka.
-- Nästlade listor med indrag.
-- `alt`-texter som `[BILD: ...]` — i tillgänglighetsutgåvor är de ofta riktiga
-  bildbeskrivningar, inte "image1.jpg".
-- `--extract-images` packar upp bilderna till en katalog bredvid utfilen och byter
-  `[BILD: ...]` mot vanlig Markdown-bildlänk, `![alt](katalog/fil.jpg)`. Varje fil skrivs
-  en gång även om den används flera gånger, namnkrockar får suffix, och en bild som inte
-  finns i EPUB:en faller tillbaka på `[BILD: alt]`. Ange egen katalog med
-  `--extract-images bilder` — utan argument blir det `<utfilens namn>-bilder/`.
-- MathML med LaTeX-annotation → `[MATH: ...]`.
-- Dubbletter i spine hoppas över.
+## Options
 
-## Flaggor
-
-| Flagga | Effekt |
+| Option | Effect |
 |---|---|
-| `-o, --output` | utfil, `-` för stdout (bara med en indatafil) |
-| `--no-pages` | hoppa över `[s. N]` |
-| `--no-front-matter` | hoppa över YAML-huvudet |
-| `--no-images` | ta inte med `[BILD: ...]` |
-| `--extract-images [KAT]` | spara bilderna och länka till dem i stället |
-| `--no-math` | ta inte med `[MATH: ...]` |
-| `--strict` | felkod om sidmarkörerna inte matchar EPUB:ens `page-list` |
+| `-o, --output` | output file, `-` for stdout (one input file only) |
+| `--no-pages` | skip `[p. N]` markers |
+| `--page-label TEXT` | label in page markers, e.g. `--page-label s.` gives `[s. N]` for Swedish books |
+| `--no-front-matter` | skip the YAML header |
+| `--no-images` | leave out `[IMAGE: ...]` |
+| `--image-label TEXT` | label for alt text, e.g. `--image-label BILD` |
+| `--extract-images [DIR]` | save the images and link to them instead |
+| `--no-math` | leave out `[MATH: ...]` |
+| `--strict` | exit with an error if the page markers don't match the EPUB's `page-list` |
 
-## Konventioner värda att känna till
+## Use as a library
 
-- **`rowspan` upprepar värdet** på varje rad den spänner över, så att varje rad är
-  självförklarande. **`colspan` skriver värdet i första cellen** och lämnar resten tomma,
-  eftersom en rubrik som spänner hela tabellen annars upprepas i var kolumn.
-- Blockelement inuti en tabellcell separeras med ` · ` i stället för att klistras ihop.
-- Tabeller bredare än ~200 tecken kolumnjusteras inte — annars blir raderna tusentals
-  tecken långa.
-- Tillgänglighetsutgåvor har ofta syntolkande brödtext före tabeller och figurer
-  ("Kolumnrubriker: …"). Den behålls; det är bokens egen text.
+```python
+from epub2md import Options, convert
 
-## Tester
+result = convert("book.epub", Options(page_label="p.", images="alt"))
+print(result.title, len(result.pages), result.pages_match_nav)
+open("book.md", "w").write(result.text)
+```
+
+## Conventions worth knowing
+
+- **`rowspan` repeats the value** on every row it spans, so each row stands on its own. **`colspan` writes the value in the first cell** and leaves the rest empty, since a heading spanning the whole table would otherwise repeat in every column.
+- Block elements inside a table cell are separated by ` · ` instead of being glued together.
+- Tables wider than ~200 characters are not column-aligned; otherwise rows become thousands of characters long.
+- Accessibility editions often have descriptive text before tables and figures ("Column headings: …"). It is kept; it is the book's own text.
+- Page labels can be Arabic or Roman numerals (`xii`, `187`). Named entries in the page-list (References, Index) are ignored in the check.
+
+## Tests
 
 ```bash
 python3 tests/test_epub2md.py
 ```
 
-Bygger en syntetisk EPUB i en temp-katalog och kontrollerar 22 invarianter. Inga
-externa filer.
+Builds a synthetic EPUB in a temp folder and checks 33 invariants. No external files.
 
-## Begränsningar
+## Limitations
 
-- Fotnoter blir vanliga länkar/text, inte hopkopplade med sina noter.
-- EPUB 2 utan `epub:type="pagebreak"` ger inga sidmarkörer (`role="doc-pagebreak"` och
-  `class="page-normal"` fångas också, men saknas markörerna helt finns de inte att hämta).
-- Ingen bildutvinning — bara `alt`-text.
+- Footnotes become ordinary links/text, not linked to their notes.
+- EPUB 2 files without page-break markup give no page markers. `epub:type="pagebreak"`, `role="doc-pagebreak"` and `class="page-normal"` are all recognized, but if the book has none, there is nothing to recover.
+- DRM-protected EPUBs are not supported. Convert files you have the right to read.
+
+## License
+
+See [LICENSE](LICENSE).
